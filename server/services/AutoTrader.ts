@@ -2632,6 +2632,7 @@ export class AutoTrader {
     this.cycleSettings = { ...this.settings };
     this.configVersion = this.savedVersion;
     this.lastScanAt = Date.now();
+    this.pruneInMemoryCaches();
 
     try {
       const activePositions = positionMonitor.getActivePositions();
@@ -4284,7 +4285,7 @@ export class AutoTrader {
       if (last && (Date.now() - last < 5 * 60 * 1000)) {
         return;
       }
-      if (this.lastLogKey.size > 20000) {
+      if (this.lastLogKey.size > 2000) {
         this.lastLogKey.clear();
       }
       this.lastLogKey.set(key, Date.now());
@@ -4558,6 +4559,58 @@ export class AutoTrader {
       return klines;
     } catch (e) {
       return cached ? cached.klines : [];
+    }
+  }
+
+  private lastCachePruneAt = 0;
+
+  private pruneInMemoryCaches() {
+    const now = Date.now();
+    if (now - this.lastCachePruneAt < 60_000) return;
+    this.lastCachePruneAt = now;
+
+    // 1. Evict expired klineCache entries (> 10m old) and bound max entries to 280
+    const KLINE_MAX_AGE_MS = 10 * 60 * 1000;
+    const KLINE_MAX_ENTRIES = 280;
+    for (const [k, v] of this.klineCache.entries()) {
+      if (!v || (now - v.time) > KLINE_MAX_AGE_MS) {
+        this.klineCache.delete(k);
+      }
+    }
+    if (this.klineCache.size > KLINE_MAX_ENTRIES) {
+      const toDrop = this.klineCache.size - KLINE_MAX_ENTRIES;
+      let dropped = 0;
+      for (const k of this.klineCache.keys()) {
+        this.klineCache.delete(k);
+        if (++dropped >= toDrop) break;
+      }
+    }
+
+    // 2. Evict stale symbol regime & classification entries (> 45m old)
+    const REGIME_MAX_AGE_MS = 45 * 60 * 1000;
+    for (const [sym, st] of this.symbolRegimeStates.entries()) {
+      const ts = (st as any)?.timestamp || 0;
+      if (ts > 0 && (now - ts) > REGIME_MAX_AGE_MS) {
+        this.symbolRegimeStates.delete(sym);
+        this.symbolRegimeClassification.delete(sym);
+      }
+    }
+
+    // 3. Evict stale liquidity metadata (> 30m old)
+    const LIQ_MAX_AGE_MS = 30 * 60 * 1000;
+    for (const [sym, liq] of this.tickerLiquidityMap.entries()) {
+      if ((now - liq.lastUpdate) > LIQ_MAX_AGE_MS) {
+        this.tickerLiquidityMap.delete(sym);
+      }
+    }
+
+    // 4. Evict expired scan log dedupe keys
+    if (this.lastLogKey.size > 500) {
+      for (const [k, ts] of this.lastLogKey.entries()) {
+        if ((now - ts) > 5 * 60 * 1000) {
+          this.lastLogKey.delete(k);
+        }
+      }
     }
   }
 

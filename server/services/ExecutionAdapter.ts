@@ -1,4 +1,3 @@
-import ccxt from 'ccxt';
 import crypto from 'crypto';
 import https from 'https';
 import { priceStream } from './PriceStream.js';
@@ -13,7 +12,6 @@ const sanitizeCredential = (val?: string): string => {
 };
 
 export class ExecutionAdapter {
-  private exchange: any;
   private isLive = false;
   private isTestnet = false;
   private apiKey = '';
@@ -78,14 +76,6 @@ export class ExecutionAdapter {
   private binanceTimeOffsetMs: number = 0;
 
   constructor() {
-    const ExchangeClass = (ccxt as any).binanceusdm || (ccxt as any).binance;
-    this.exchange = new ExchangeClass({
-      enableRateLimit: true,
-      options: { defaultType: 'future' }
-    });
-    if (this.exchange.urls?.api) {
-      this.exchange.urls.api.public = 'https://fapi.binance.com/fapi/v1';
-    }
     // Proactively pre-populate contract specifications (tick/lot sizes) immediately
     this.loadExchangeInfo().catch(e => console.warn('ExecutionAdapter: Initial exchange info fetch deferred:', e));
     // Warm current outbound IPv4 address for accurate API whitelist diagnostics
@@ -162,10 +152,6 @@ export class ExecutionAdapter {
     if (provider === 'BINANCE' || provider === 'ALL') {
       this.apiKey = '';
       this.apiSecret = '';
-      if (this.exchange) {
-        this.exchange.apiKey = '';
-        this.exchange.secret = '';
-      }
       this.isValidCredentials = true;
       this.lastCredentialError = null;
       if (this.provider === 'BINANCE') {
@@ -196,8 +182,6 @@ export class ExecutionAdapter {
       this.provider = 'BINANCE';
       if (apiKey) this.apiKey = apiKey.trim();
       if (secret) this.apiSecret = secret.trim();
-      this.exchange.apiKey = this.apiKey;
-      this.exchange.secret = this.apiSecret;
       this.loadExchangeInfo();
       console.log(`ExecutionAdapter: 🚀 ${isTestnet ? 'BINANCE FUTURES TESTNET' : 'BINANCE FUTURES LIVE'} MODE ENABLED`);
       
@@ -557,10 +541,6 @@ export class ExecutionAdapter {
     this.provider = 'BINANCE';
     this.apiKey = key;
     this.apiSecret = sec;
-    if (this.exchange) {
-      this.exchange.apiKey = key;
-      this.exchange.secret = sec;
-    }
     this.isValidCredentials = true;
     this.lastCredentialError = null;
     this.loadExchangeInfo().catch(() => {});
@@ -1767,7 +1747,7 @@ export class ExecutionAdapter {
   }
 
   public getExchangeInstance(): any {
-    return this.exchange;
+    return null;
   }
 
   /**

@@ -295,11 +295,11 @@ interface PendingCycleBucket {
 }
 
 export class ExecutionAnalyticsService {
-  private readonly MAX_EVAL_BUFFER = 3000;
-  private readonly MAX_CYCLE_BUFFER = 5000;
-  private readonly MAX_EXEC_BUFFER = 1000;
-  private readonly MAX_GATE_BUFFER = 2000;
-  private readonly MAX_DISK_LINES = 8000;
+  private readonly MAX_EVAL_BUFFER = 1000;
+  private readonly MAX_CYCLE_BUFFER = 1500;
+  private readonly MAX_EXEC_BUFFER = 500;
+  private readonly MAX_GATE_BUFFER = 500;
+  private readonly MAX_DISK_LINES = 4000;
   private readonly TELEMETRY_FILE = 'execution_telemetry.jsonl';
 
   private evalSamples: StrategyEvalSample[] = [];

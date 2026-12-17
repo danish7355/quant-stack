@@ -1676,11 +1676,15 @@ async function startServer() {
 
   const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on port ${PORT}`);
-    try {
-      shadowValidationRunner.start();
-      console.log('🧪 [ShadowValidation] Isolated Phase 3C paper-only shadow runner started (C6_SHADOW, C8_SHADOW, BASELINE_1H_PROD, OBS_REGIME_*).');
-    } catch (err: any) {
-      console.warn('⚠️ [ShadowValidation] Runner startup notice:', err?.message || err);
+    if (process.env.ENABLE_SHADOW_RUNNER !== 'false') {
+      try {
+        shadowValidationRunner.start();
+        console.log('🧪 [ShadowValidation] Isolated Phase 3C paper-only shadow runner started (C6_SHADOW, C8_SHADOW, BASELINE_1H_PROD, OBS_REGIME_*).');
+      } catch (err: any) {
+        console.warn('⚠️ [ShadowValidation] Runner startup notice:', err?.message || err);
+      }
+    } else {
+      console.log('🧪 [ShadowValidation] Disabled via ENABLE_SHADOW_RUNNER=false.');
     }
   });
 

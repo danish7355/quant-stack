@@ -47,6 +47,8 @@ import {
 import { priceStream } from '../services/PriceStream';
 
 const HOUR_MS = 3_600_000;
+const MAX_SIGNALS_IN_MEMORY = 200;
+const MAX_TRADES_IN_MEMORY = 500;
 
 export interface ShadowSystemSummary {
   executionMode: 'SHADOW_PAPER_ONLY';
@@ -77,6 +79,7 @@ export class ShadowValidationRunner {
   private lastCycleDurationMs: number | null = null;
   private lastError: string | null = null;
   private liveTelemetry: LiveMarketTelemetryState | null = null;
+  private lastEvaluatedHourBucket = 0;
 
   constructor(storage: IsolatedShadowStorage = shadowStorage) {
     this.storage = storage;
@@ -89,8 +92,10 @@ export class ShadowValidationRunner {
       const savedState = this.storage.loadState(id);
       const engine = new ShadowPortfolioEngine(cfg, savedState ?? undefined);
       this.engines.set(id, engine);
-      this.signalsCache.set(id, this.storage.loadSignals(id));
-      this.tradesCache.set(id, this.storage.loadTrades(id));
+      const sigs = this.storage.loadSignals(id);
+      this.signalsCache.set(id, sigs.length > MAX_SIGNALS_IN_MEMORY ? sigs.slice(-MAX_SIGNALS_IN_MEMORY) : sigs);
+      const trds = this.storage.loadTrades(id);
+      this.tradesCache.set(id, trds.length > MAX_TRADES_IN_MEMORY ? trds.slice(-MAX_TRADES_IN_MEMORY) : trds);
       if (!savedState) {
         this.storage.saveState(id, engine.state);
       }
@@ -120,8 +125,12 @@ export class ShadowValidationRunner {
       console.warn('[ShadowValidationRunner] Initial live cycle notice:', this.lastError);
     });
 
-    // Poll every 60s; closed-bar idempotency ensures each 1H candle is processed strictly once on close
+    // Check every 60s, but only run full REST kline/orderbook evaluation when a new 1H bar has closed
     this.pollTimer = setInterval(() => {
+      const currentHourBucket = Math.floor((Date.now() - 15_000) / HOUR_MS);
+      if (this.lastEvaluatedHourBucket > 0 && currentHourBucket <= this.lastEvaluatedHourBucket) {
+        return;
+      }
       this.runEvaluationCycle().catch(err => {
         this.lastError = err?.message || String(err);
         console.warn('[ShadowValidationRunner] Periodic cycle notice:', this.lastError);
@@ -270,13 +279,19 @@ export class ShadowValidationRunner {
               this.storage.appendSignals(portfolioId, newSignals);
               const cache = this.signalsCache.get(portfolioId) || [];
               cache.push(...newSignals);
-              this.signalsCache.set(portfolioId, cache);
+              this.signalsCache.set(
+                portfolioId,
+                cache.length > MAX_SIGNALS_IN_MEMORY ? cache.slice(-MAX_SIGNALS_IN_MEMORY) : cache
+              );
             }
             if (newTrades.length > 0) {
               this.storage.appendTrades(portfolioId, newTrades);
               const cache = this.tradesCache.get(portfolioId) || [];
               cache.push(...newTrades);
-              this.tradesCache.set(portfolioId, cache);
+              this.tradesCache.set(
+                portfolioId,
+                cache.length > MAX_TRADES_IN_MEMORY ? cache.slice(-MAX_TRADES_IN_MEMORY) : cache
+              );
             }
             if (targetIndices.length > 0) {
               this.storage.saveState(portfolioId, engine.state);
@@ -295,6 +310,7 @@ export class ShadowValidationRunner {
       this.storage.saveLiveTelemetry(this.liveTelemetry);
       this.lastCycleAtIso = new Date().toISOString();
       this.lastCycleDurationMs = Date.now() - t0;
+      this.lastEvaluatedHourBucket = Math.floor((Date.now() - 15_000) / HOUR_MS);
     } catch (err: any) {
       this.lastError = err?.message || String(err);
       throw err;
