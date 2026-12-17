@@ -825,7 +825,7 @@ export default function SettingsPanel({ settings, onUpdateSettings, onSyncServer
     if (overrideForce !== undefined) {
       setForcePush(overrideForce);
     }
-    if (!settings.githubPat) {
+    if (!settings.githubPat && !settings.githubPatSet) {
       setGitStatus('Error: Please enter a GitHub Personal Access Token (PAT).');
       return;
     }
@@ -836,7 +836,7 @@ export default function SettingsPanel({ settings, onUpdateSettings, onSyncServer
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
-          token: settings.githubPat,
+          token: settings.githubPat || '',
           repoUrl: settings.githubRepoUrl,
           force: isForce
         })

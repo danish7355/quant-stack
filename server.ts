@@ -1568,52 +1568,91 @@ async function startServer() {
   });
 
   app.post("/api/git/push", async (req, res) => {
-    const { token, repoUrl, commitMessage = "Auto-commit from Trading Bot Settings UI", force = false } = req.body;
-    if (!token || typeof token !== 'string' || !token.trim()) {
+    const { token, repoUrl, commitMessage = "Auto-commit from Trading Bot Settings UI", force = false } = req.body || {};
+    const savedSettings = autoTrader.getSettings();
+    const rawBodyToken = typeof token === 'string' ? token.trim() : '';
+    const isMaskedPlaceholder = !rawBodyToken || rawBodyToken === 'set' || rawBodyToken === 'not set' || /^•+$/.test(rawBodyToken);
+    const resolvedToken = (!isMaskedPlaceholder ? rawBodyToken : (savedSettings.githubPat || process.env.GITHUB_PAT || process.env.GITHUB_TOKEN || '')).trim();
+
+    if (!resolvedToken) {
       return res.status(400).json({ success: false, error: "GitHub token required. Please provide a Personal Access Token with repo scope." });
     }
 
-    const cleanToken = token.trim();
+    const cleanToken = resolvedToken;
+    const encodedToken = encodeURIComponent(cleanToken);
+    const gitExecOpts = {
+      maxBuffer: 20 * 1024 * 1024,
+      timeout: 120_000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+    };
+
+    const sanitizeText = (input: string) => {
+      let out = input || '';
+      for (const secret of [cleanToken, encodedToken]) {
+        if (secret && secret.length > 0) {
+          out = out.replace(new RegExp(secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '***');
+        }
+      }
+      return out.replace(/https:\/\/[^@\s/]+@/gi, 'https://***@');
+    };
+
+    const extractGitErrorText = (err: any) => {
+      if (!err) return 'Unknown git error';
+      const parts = [
+        typeof err.stderr === 'string' ? err.stderr.trim() : '',
+        typeof err.stdout === 'string' ? err.stdout.trim() : '',
+        typeof err.message === 'string' ? err.message.trim() : String(err),
+      ].filter(Boolean);
+      const combined = Array.from(new Set(parts)).join('\n');
+      if (err.killed || err.signal === 'SIGKILL' || err.signal === 'SIGTERM') {
+        return `Git push process interrupted (${err.signal || 'timeout/memory limit'}). ${combined}`.trim();
+      }
+      return combined || 'Unknown git error';
+    };
+
+    let cleanHttpsRepoUrl: string | null = null;
 
     try {
-      // 1. Ensure git global configuration is set universally
-      await execAsync('git config --global --add safe.directory "*"').catch(() => {});
-      await execAsync('git config --global user.name "AI Studio Bot"').catch(() => {});
-      await execAsync('git config --global user.email "bot@aistudio.local"').catch(() => {});
+      // 1. Ensure git global configuration is set without duplicating safe.directory
+      const existingSafeDirs = await execAsync('git config --global --get-all safe.directory', gitExecOpts).then(r => r.stdout || '').catch(() => '');
+      if (!existingSafeDirs.split(/\r?\n/).some(line => line.trim() === '*')) {
+        await execAsync('git config --global --add safe.directory "*"', gitExecOpts).catch(() => {});
+      }
+      await execAsync('git config --global user.name "AI Studio Bot"', gitExecOpts).catch(() => {});
+      await execAsync('git config --global user.email "bot@aistudio.local"', gitExecOpts).catch(() => {});
 
       // 2. Ensure repository is initialized
       try {
-        await execAsync('git rev-parse --is-inside-work-tree');
+        await execAsync('git rev-parse --is-inside-work-tree', gitExecOpts);
       } catch {
-        await execAsync('git init -b main');
+        await execAsync('git init -b main', gitExecOpts);
       }
 
-      await execAsync('git config user.name "AI Studio Bot"').catch(() => {});
-      await execAsync('git config user.email "bot@aistudio.local"').catch(() => {});
-      await execAsync('git branch -M main').catch(() => {});
+      await execAsync('git config user.name "AI Studio Bot"', gitExecOpts).catch(() => {});
+      await execAsync('git config user.email "bot@aistudio.local"', gitExecOpts).catch(() => {});
+      await execAsync('git branch -M main', gitExecOpts).catch(() => {});
 
-      // 3. Stage all files (respecting .gitignore and untracking data/)
-      await execAsync('git rm -r --cached data/ 2>/dev/null || true').catch(() => {});
-      await execAsync('git add -A');
+      // 3. Stage all files (respecting .gitignore and keeping runtime/build artifacts untracked)
+      await execAsync('git rm -r --cached data/ dist/ dist-server/ 2>/dev/null || true', gitExecOpts).catch(() => {});
+      await execAsync('git add -A', gitExecOpts);
 
       // 4. Commit changes if working tree is dirty, or ensure initial commit exists
-      const statusRes = await execAsync('git status --porcelain').catch(() => ({ stdout: '' }));
+      const statusRes = await execAsync('git status --porcelain', gitExecOpts).catch(() => ({ stdout: '' }));
       const hasChanges = statusRes.stdout && statusRes.stdout.trim().length > 0;
-      
+
       if (hasChanges) {
-        const safeCommitMsg = commitMessage.replace(/"/g, '\\"');
-        await execAsync(`git commit -m "${safeCommitMsg}"`);
+        const safeCommitMsg = String(commitMessage || "Auto-commit from Trading Bot Settings UI").replace(/"/g, '\\"');
+        await execAsync(`git commit -m "${safeCommitMsg}"`, gitExecOpts);
       } else {
-        const hasCommits = await execAsync('git rev-parse --verify HEAD').then(() => true).catch(() => false);
+        const hasCommits = await execAsync('git rev-parse --verify HEAD', gitExecOpts).then(() => true).catch(() => false);
         if (!hasCommits) {
-          await execAsync('git commit --allow-empty -m "Initial commit from Trading Bot"');
+          await execAsync('git commit --allow-empty -m "Initial commit from Trading Bot"', gitExecOpts);
         }
       }
 
-      // 5. Clean and format the repository URL with token authentication
-      let rawRepo = (repoUrl || 'https://github.com/danish7355/quant-stack.git').trim();
-      // Remove protocol and any existing embedded credentials
-      let cleanRepo = rawRepo.replace(/^https?:\/\//i, '').replace(/^[^\/@]+@/i, '');
+      // 5. Clean and format the repository URL with x-access-token authentication
+      const rawRepo = (repoUrl || savedSettings.githubRepoUrl || 'https://github.com/danish7355/quant-stack.git').trim();
+      let cleanRepo = rawRepo.replace(/^https?:\/\//i, '').replace(/^[^/@]+@/i, '');
       if (!cleanRepo.startsWith('github.com/')) {
         cleanRepo = `github.com/${cleanRepo.replace(/^\/+/, '')}`;
       }
@@ -1621,53 +1660,64 @@ async function startServer() {
         cleanRepo = `${cleanRepo}.git`;
       }
 
-      const authRepoUrl = `https://${encodeURIComponent(cleanToken)}@${cleanRepo}`;
+      cleanHttpsRepoUrl = `https://${cleanRepo}`;
+      const authRepoUrl = `https://x-access-token:${encodedToken}@${cleanRepo}`;
 
-      // 6. Set origin remote
+      // 6. Set origin remote temporarily with auth URL
       try {
-        await execAsync(`git remote add origin ${authRepoUrl}`);
+        await execAsync(`git remote add origin "${authRepoUrl}"`, gitExecOpts);
       } catch {
-        await execAsync(`git remote set-url origin ${authRepoUrl}`);
+        await execAsync(`git remote set-url origin "${authRepoUrl}"`, gitExecOpts);
       }
 
-      // 7. Execute push with smart conflict resolution
-      const pushCommand = force ? 'git push -u origin main --force' : 'git push -u origin main';
-      
+      // 7. Execute push with low-memory pack settings, HTTP/1.1 buffering, and smart conflict/transient recovery
+      const gitNetFlags = '-c http.postBuffer=524288000 -c http.version=HTTP/1.1 -c pack.threads=1 -c pack.windowMemory=64m -c pack.packSizeLimit=64m -c core.compression=1';
+      const pushArgs = force ? 'push -u origin main --force' : 'push -u origin main';
+      const pushCommand = `git ${gitNetFlags} ${pushArgs}`;
+
       try {
-        await execAsync(pushCommand);
+        await execAsync(pushCommand, gitExecOpts);
       } catch (pushErr: any) {
-        const errStr = pushErr.message || String(pushErr);
+        const errStr = extractGitErrorText(pushErr);
         if (errStr.includes('fetch first') || errStr.includes('non-fast-forward') || errStr.includes('Updates were rejected')) {
           if (force) {
-            throw pushErr;
+            throw new Error(errStr);
           }
           try {
-            // Attempt to merge remote history with -s ours so local workspace code takes precedence without blocking conflicts
-            await execAsync('git fetch origin main');
-            await execAsync('git merge origin/main -s ours -m "Sync remote repository" --no-edit');
-            await execAsync('git push -u origin main');
+            await execAsync(`git ${gitNetFlags} fetch origin main`, gitExecOpts);
+            await execAsync('git merge origin/main -s ours -m "Sync remote repository" --no-edit', gitExecOpts);
+            await execAsync(`git ${gitNetFlags} push -u origin main`, gitExecOpts);
           } catch (mergeErr: any) {
-            await execAsync('git merge --abort').catch(() => {});
-            throw new Error('Remote repository has divergent commits that could not be automatically reconciled: ' + (mergeErr.message || mergeErr));
+            await execAsync('git merge --abort', gitExecOpts).catch(() => {});
+            throw new Error('Remote repository has divergent commits that could not be automatically reconciled: ' + extractGitErrorText(mergeErr));
+          }
+        } else if (errStr.includes('RPC failed') || errStr.includes('early EOF') || errStr.includes('send-pack') || errStr.includes('unexpected disconnect') || errStr.includes('HTTP 4') || errStr.includes('HTTP 5')) {
+          try {
+            await execAsync(`git ${gitNetFlags} ${pushArgs} --no-thin`, gitExecOpts);
+          } catch (retryErr: any) {
+            throw new Error(extractGitErrorText(retryErr));
           }
         } else if (errStr.includes('GH013') || errStr.includes('Repository rule violations') || errStr.includes('push protection')) {
-          throw new Error('GitHub Push Rejected (GH013): A repository rule or secret protection policy blocked the push. Ensure force-push is allowed on main or that branch protection rules are satisfied.');
-        } else if (errStr.includes('Authentication failed') || errStr.includes('Invalid username or personal access token')) {
-          throw new Error('GitHub Authentication failed: Please verify your Personal Access Token has the "repo" scope selected.');
+          throw new Error(`GitHub Push Rejected (GH013): ${errStr}`);
+        } else if (errStr.includes('Authentication failed') || errStr.includes('Invalid username or personal access token') || errStr.includes('could not read Username') || errStr.includes('Permission to') || errStr.includes('403')) {
+          throw new Error(`GitHub Authentication/Permission failed: Verify your Personal Access Token has "repo" (or Contents read/write) scope. (${errStr})`);
         } else if (errStr.includes('Repository not found')) {
-          throw new Error(`Repository not found or access denied: Please check that the repository exists on GitHub and your token has permission to access it.`);
+          throw new Error('Repository not found or access denied: Please check that the repository exists on GitHub and your token has permission to access it.');
         } else {
-          throw pushErr;
+          throw new Error(errStr);
         }
       }
 
       res.json({ success: true, message: "Code successfully pushed to GitHub main branch!" });
     } catch (error: any) {
-      // Sanitize token from error messages before sending to client or logs
-      const rawError = error.message || String(error);
-      const sanitized = rawError.replace(new RegExp(cleanToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '***');
+      const rawError = extractGitErrorText(error);
+      const sanitized = sanitizeText(rawError);
       console.error('Git push error:', sanitized);
       res.status(500).json({ success: false, error: sanitized });
+    } finally {
+      if (cleanHttpsRepoUrl) {
+        await execAsync(`git remote set-url origin "${cleanHttpsRepoUrl}"`, gitExecOpts).catch(() => {});
+      }
     }
   });
 
