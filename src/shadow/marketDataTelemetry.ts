@@ -88,8 +88,13 @@ export async function fetchLiveClosedKlines(
   interval: '1h' | '4h' | '1d',
   limit: number = 300
 ): Promise<LiveKlinesResult> {
-  const url = `${BINANCE_FAPI_BASE}/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${Math.min(1000, Math.max(50, limit))}`;
-  const rows = await fetchPublicJson<any[]>(url);
+  const qs = `symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${Math.min(1000, Math.max(50, limit))}`;
+  let rows: any[];
+  try {
+    rows = await fetchPublicJson<any[]>(`${BINANCE_FAPI_BASE}/fapi/v1/klines?${qs}`);
+  } catch {
+    rows = await fetchPublicJson<any[]>(`https://data-api.binance.vision/api/v3/klines?${qs}`);
+  }
   const nowMs = Date.now();
   const closedCandles: Candle[] = [];
   let formingBarOpen: number | null = null;
@@ -204,6 +209,10 @@ export async function fetchOrderBookTelemetry(
     const [depthData, premData] = await Promise.all([
       fetchPublicJson<{ bids: Array<[string, string]>; asks: Array<[string, string]> }>(
         `${BINANCE_FAPI_BASE}/fapi/v1/depth?symbol=${encodeURIComponent(symbol)}&limit=20`
+      ).catch(() =>
+        fetchPublicJson<{ bids: Array<[string, string]>; asks: Array<[string, string]> }>(
+          `https://data-api.binance.vision/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=20`
+        )
       ),
       fetchPublicJson<{ markPrice?: string; indexPrice?: string; lastFundingRate?: string }>(
         `${BINANCE_FAPI_BASE}/fapi/v1/premiumIndex?symbol=${encodeURIComponent(symbol)}`

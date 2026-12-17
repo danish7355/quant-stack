@@ -396,18 +396,40 @@ async function startServer() {
 
   app.get("/api/binance/proxy", async (req, res) => {
     try {
-      const { path, ...queryParams } = req.query;
-      const url = new URL(`https://fapi.binance.com${path || ''}`);
-      for (const [key, val] of Object.entries(queryParams)) {
-        if (typeof val === 'string') {
-          url.searchParams.append(key, val);
-        } else if (Array.isArray(val)) {
-          val.forEach(v => url.searchParams.append(key, String(v)));
-        } else if (val !== undefined && val !== null) {
-          url.searchParams.append(key, String(val));
+      const { path: reqPath, ...queryParams } = req.query;
+      const pathStr = typeof reqPath === 'string' ? reqPath : '';
+      const appendParams = (u: URL) => {
+        for (const [key, val] of Object.entries(queryParams)) {
+          if (typeof val === 'string') {
+            u.searchParams.append(key, val);
+          } else if (Array.isArray(val)) {
+            val.forEach(v => u.searchParams.append(key, String(v)));
+          } else if (val !== undefined && val !== null) {
+            u.searchParams.append(key, String(val));
+          }
+        }
+        return u;
+      };
+
+      const fapiUrl = appendParams(new URL(`https://fapi.binance.com${pathStr}`));
+      let response = await fetch(fapiUrl.toString());
+
+      if (!response.ok) {
+        if (pathStr.startsWith('/fapi/v1/premiumIndex')) {
+          return res.json(queryParams.symbol ? { symbol: queryParams.symbol, lastFundingRate: '0.0001' } : []);
+        }
+        const mirrorPath = pathStr.replace(/^\/fapi\/v1\//, '/api/v3/');
+        const mirrorUrl = appendParams(new URL(`https://data-api.binance.vision${mirrorPath}`));
+        const mirrorRes = await fetch(mirrorUrl.toString());
+        if (mirrorRes.ok) {
+          response = mirrorRes;
+        } else {
+          const spotUrl = appendParams(new URL(`https://api.binance.com${mirrorPath}`));
+          const spotRes = await fetch(spotUrl.toString());
+          if (spotRes.ok) response = spotRes;
         }
       }
-      const response = await fetch(url.toString());
+
       if (!response.ok) {
         return res.status(response.status).json({ error: 'Binance API error', statusText: response.statusText });
       }

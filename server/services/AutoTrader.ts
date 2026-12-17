@@ -320,6 +320,7 @@ export class AutoTrader {
   private tickerLiquidityMap = new Map<string, { quoteVolume: number; bid: number; ask: number; spreadBps: number; fundingRate?: number; lastPrice?: number; lastPriceTime?: number; lastUpdate: number }>();
   private restTickerPriceCache = new Map<string, number>();
   private restTickerPriceCacheTime = 0;
+  private tickerVolumeIsSpotFallback = false;
   private lastLogKey = new Map<string, number>();
   private pendingRegime: MarketRegimeType | null = null;
   private pendingRegimeConsecutiveCycles: number = 0;
@@ -373,17 +374,24 @@ export class AutoTrader {
     if (now - this.lastLiquidityRefreshTime < 15000) return;
 
     try {
+      let usedSpotMirror = false;
       let res = await fetch('https://fapi.binance.com/fapi/v1/ticker/24hr');
       if (!res.ok) {
         const mirrorRes = await fetch('https://data-api.binance.vision/api/v3/ticker/24hr');
-        if (mirrorRes.ok) res = mirrorRes;
-        else {
+        if (mirrorRes.ok) {
+          res = mirrorRes;
+          usedSpotMirror = true;
+        } else {
           const spotRes = await fetch('https://api.binance.com/api/v3/ticker/24hr');
-          if (spotRes.ok) res = spotRes;
+          if (spotRes.ok) {
+            res = spotRes;
+            usedSpotMirror = true;
+          }
         }
       }
 
       if (res.ok) {
+        this.tickerVolumeIsSpotFallback = usedSpotMirror;
         const data: any = await res.json();
         for (const item of data) {
           if (item.symbol) {
@@ -2891,8 +2899,9 @@ export class AutoTrader {
           continue;
         }
 
-        // 24h Volume Gate (Default $25M USDT liquidity floor to exclude thin micro-caps)
-        const min24hVol = this.cycleSettings.min24hVolume ?? 25_000_000;
+        // 24h Volume Gate (Default $25M USDT Futures floor; scaled to 0.10x Spot-equivalent when falling back to Binance Spot mirror)
+        const rawMin24hVol = this.cycleSettings.min24hVolume ?? 25_000_000;
+        const min24hVol = this.tickerVolumeIsSpotFallback ? Math.round(rawMin24hVol * 0.10) : rawMin24hVol;
         const liq = this.tickerLiquidityMap.get(symbol);
         const quoteVol = liq?.quoteVolume || 0;
         if (!this.cycleSettings.disabledGates?.min24hVolume && min24hVol > 0 && quoteVol > 0 && quoteVol < min24hVol) {
@@ -4438,27 +4447,35 @@ export class AutoTrader {
         await executionAdapter.loadExchangeInfo();
       }
 
+      let usedSpotMirror = false;
       let res = await fetch('https://fapi.binance.com/fapi/v1/ticker/24hr');
       if (!res.ok) {
         const mirrorRes = await fetch('https://data-api.binance.vision/api/v3/ticker/24hr');
-        if (mirrorRes.ok) res = mirrorRes;
-        else {
+        if (mirrorRes.ok) {
+          res = mirrorRes;
+          usedSpotMirror = true;
+        } else {
           const spotRes = await fetch('https://api.binance.com/api/v3/ticker/24hr');
-          if (spotRes.ok) res = spotRes;
+          if (spotRes.ok) {
+            res = spotRes;
+            usedSpotMirror = true;
+          }
         }
       }
       if (!res.ok) {
         await res.text().catch(() => {});
         return ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT'].filter(s => executionAdapter.isSymbolTradable(s));
       }
+      this.tickerVolumeIsSpotFallback = usedSpotMirror;
       const data: any = await res.json();
 
-      // Enforce strict liquidity guardrails: exclude illiquid/low-cap pairs below min24hVolume (default $25M)
-      const minVolume = (this.settings.multicoinMin24hVolumeUsdt && this.settings.multicoinMin24hVolumeUsdt > 0)
+      // Enforce strict liquidity guardrails: exclude illiquid/low-cap pairs below min24hVolume (scaled to 0.10x on Spot mirror fallback)
+      const baseMinVolume = (this.settings.multicoinMin24hVolumeUsdt && this.settings.multicoinMin24hVolumeUsdt > 0)
         ? this.settings.multicoinMin24hVolumeUsdt
         : ((this.settings.min24hVolume && this.settings.min24hVolume > 0)
           ? this.settings.min24hVolume
           : 20000000);
+      const minVolume = usedSpotMirror ? Math.round(baseMinVolume * 0.10) : baseMinVolume;
 
       // Filter out tokenized metals/equities/ETFs (always) and stablecoins/wrapped assets (when filterStables is enabled)
       const filterStables = this.settings.multicoinFilterStables !== false;
@@ -4475,8 +4492,10 @@ export class AutoTrader {
         .sort((a: any, b: any) => parseFloat(b.quoteVolume) - parseFloat(a.quoteVolume))
         .map((d: any) => d.symbol);
 
-      if (usdtPairs.length < Math.min(limit, 15)) {
-        const minFallbackVolume = Math.max(10000000, minVolume * 0.5);
+      if (usdtPairs.length < limit) {
+        const minFallbackVolume = usedSpotMirror
+          ? Math.max(500000, Math.round(minVolume * 0.4))
+          : Math.max(10000000, Math.round(minVolume * 0.5));
         const fallbackPairs = data
           .filter((d: any) => typeof d.symbol === 'string' && isValidAsciiUsdtSymbol(d.symbol))
           .filter((d: any) => !isExcludedFromCryptoUniverse(d.symbol, filterStables))

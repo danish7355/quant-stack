@@ -597,7 +597,7 @@ export default function App() {
     if (scanning) return;
     setScanning(true);
     try {
-      const countToScan = Math.max(10, Math.min(settingsRef.current.coinCount || 40, 60));
+      const countToScan = Math.max(10, Math.min(settingsRef.current.coinCount || 100, 100));
       addTerminalLog(`🔄 Initiating composite algorithmic scan over Top ${countToScan} pairs...`);
 
       const pairs = await fetchTopFuturesPairs();

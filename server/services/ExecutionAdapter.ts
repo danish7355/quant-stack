@@ -2514,6 +2514,10 @@ export class ExecutionAdapter {
       if (!res.ok && host !== 'fapi.binance.com') {
         res = await fetch('https://fapi.binance.com/fapi/v1/exchangeInfo');
       }
+      if (!res.ok) {
+        const mirrorRes = await fetch('https://data-api.binance.vision/api/v3/exchangeInfo');
+        if (mirrorRes.ok) res = mirrorRes;
+      }
       if (res.ok) {
         const data = await res.json() as any;
         const markets: Record<string, any> = {};
